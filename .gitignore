@@ -1,0 +1,4 @@
+.cache/
+audio/*.wav
+__pycache__/
+master/
