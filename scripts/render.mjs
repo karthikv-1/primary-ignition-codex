@@ -5,7 +5,7 @@ import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {resolve,dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {shots,frames} from '../shared/timeline.js'
+import {shots} from '../shared/timeline.js'
 process.chdir(dirname(fileURLToPath(import.meta.url))+'/..')
 const args=Object.fromEntries(process.argv.slice(2).map(a=>a.slice(2).split('=')))
 const mode=args.mode
@@ -88,6 +88,10 @@ try{
    parts.push("file '"+resolve(file)+"'")
   }
   writeFileSync('.cache/concat.txt',parts.join('\n'))
-  execFileSync('ffmpeg',['-loglevel','error','-y','-f','concat','-safe','0','-i','.cache/concat.txt','-i','audio/master.wav','-c:v','copy','-c:a','aac','-b:a',small?'128k':'320k','-movflags','+faststart','-t',String(frames/24),small?'previews/animatic_preview.mp4':'master/primary_ignition.mp4'])
+  // AAC uses overlapping windows. A short guard keeps their tails out of the 12-frame vacuum.
+  // The AAC zero run lands 320 samples late on the bundled FFmpeg. Compensate in track PTS.
+  // Preserve the PCM gate unaltered in the lossless master export.
+  const sound=small?['-af','afade=t=out:ss=3765720:ns=600:curve=hsin:enable=lt(t\\,78.75),afade=t=in:ss=3792480:ns=240:curve=hsin:enable=gte(t\\,78.75),apad=pad_len=320,asetpts=PTS-320', '-c:a','aac','-b:a','128k','-movie_timescale','48000']:['-c:a','alac']
+  execFileSync('ffmpeg',['-loglevel','error','-y','-f','concat','-safe','0','-i','.cache/concat.txt','-i','audio/master.wav','-c:v','copy',...sound,'-movflags','+faststart',small?'previews/animatic_preview.mp4':'master/primary_ignition.mp4'])
  }
 }finally{enc?.stdin.end();await browser.close();server.close()}
