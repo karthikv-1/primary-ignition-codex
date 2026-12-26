@@ -1,19 +1,21 @@
 from PIL import Image, ImageDraw, ImageFont
-import sys,json
-data=json.loads(sys.argv[1])
-W,H=2880,1940
-img=Image.new('RGB',(W,H),'#080d13')
-d=ImageDraw.Draw(img)
-def label(x,y,text,size,fill='#b5cbca',font='DejaVuSansMono'):
-    f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/'+font+'.ttf',size)
-    d.text((x,y),text,fill,font=f)
-label(46,38,'PRIMARY   IGNITION',54,'#eff5ee','DejaVuSans-Bold')
-label(2200,61,'DIRECTOR’S BOARD    /    24 FPS    +    2.39',23,'#72dabb')
-for i,s in enumerate(data):
-    x,y=46+i%3*935,153+i//3*444
-    img.paste(Image.open('.cache/'+s['id']+'.png').resize((918,384),Image.Resampling.LANCZOS),(x,y))
-    label(x,y+395,s['id'].upper(),23,'#70e5bc')
-    label(x+69,y+395,s['title'].upper(),22,'#d6dfe1')
-    m,r=divmod(s['hero'],1440)
-    label(x+790,y+396,'%02d:%02d:%02d'%(m,r//24,r%24),21)
-img.save('previews/directors_contact_sheet.png')
+shots=[(96,'THE EQUATOR'),(288,'DISH LOCK'),(468,'PRIMARY IGNITION'),(564,'BEAM CHASE'),(720,'IMPACT'),(864,'CRUST SWELL'),(984,'CORE RUPTURE'),(1248,'AFTERMATH')]
+im=Image.new('RGB',(4000,3900),'#090d10')
+d=ImageDraw.Draw(im)
+def label(x,y,word,size,colour='#f2f3ef',face='SansMono'):
+    font=ImageFont.truetype('DejaVu'+face+'.ttf',size)
+    d.text((x,y),word,font=font,fill=colour,anchor='lt')
+label(60,55,'PRIMARY IGNITION',82,face='Sans-Bold')
+label(1090,96,'R A Y M A R C H E D   C I N E M A',29,'#85e5c7')
+label(3160,93,'DIRECTOR’S CONTACT SHEET    /    V2',36)
+d.line((60,186,3940,186),fill='#4c555c',width=2)
+for i,(f,name) in enumerate(shots):
+    x=60+1960*(i%2)
+    y=223+907*(i//2)
+    label(x,y,f'{i+1:02}',31,'#85e5c7')
+    label(x+90,y,name,31,face='Sans-Bold')
+    label(x+1388,y,f'F {f:04}    /    00:00:{f//24:02}:{f%24:02}',31,'#bec8cc')
+    shot=Image.open(f'.cache/sheet{f}.png')
+    assert shot.size==(1920,804)
+    im.paste(shot,(x,y+56))
+im.save('previews_v2/directors_contact_sheet.png',compress_level=5)

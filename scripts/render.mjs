@@ -1,97 +1,72 @@
-import {createRequire} from 'node:module'
-import {existsSync,readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs'
-import {spawn,execFileSync} from 'node:child_process'
-import {createServer} from 'node:http'
-import {once} from 'node:events'
-import {resolve,dirname} from 'node:path'
-import {fileURLToPath} from 'node:url'
-import {shots} from '../shared/timeline.js'
-process.chdir(dirname(fileURLToPath(import.meta.url))+'/..')
-const args=Object.fromEntries(process.argv.slice(2).map(a=>a.slice(2).split('=')))
-const mode=args.mode
-if(!['contact-sheet','benchmark','animatic','master'].includes(mode))throw Error('Specify --mode=contact-sheet|animatic|benchmark|master')
-const small=mode==='animatic',W=small?640:1920,H=small?268:804
-const py=existsSync('/opt/film-venv/bin/python')?'/opt/film-venv/bin/python':'python'
-const modules='/opt/film-runtime/node_modules'
-const vendor=existsSync(modules+'/three')?modules+'/three':'shared/vendor/three'
-if(existsSync('/opt/pw-browsers'))process.env.PLAYWRIGHT_BROWSERS_PATH='/opt/pw-browsers'
-const {chromium}=createRequire(import.meta.url)(existsSync(modules+'/playwright')?modules+'/playwright':'playwright')
-for(const d of ['previews','.cache'])mkdirSync(d,{recursive:true})
-if(!existsSync('.cache/field.png'))execFileSync(py,['scripts/fields.py'])
-if((small||mode==='master')&&!existsSync('audio/master.wav'))execFileSync(py,['audio/generate_score.py'],{stdio:'inherit'})
-let enc
+import {createRequire} from 'node:module';
+import {spawn,execFileSync} from 'node:child_process';
+import {createServer} from 'node:http';
+import {existsSync,readFileSync,mkdirSync} from 'node:fs';
+import {once} from 'node:events';
+import {resolve} from 'node:path';
+import {performance} from 'node:perf_hooks';
+const require=createRequire(import.meta.url);
+const {chromium}=require(existsSync('/opt/film-runtime/node_modules/playwright')?'/opt/film-runtime/node_modules/playwright':'playwright');
+const py=existsSync('/opt/film-venv/bin/python')?'/opt/film-venv/bin/python':'python';
+if(existsSync('/opt/pw-browsers'))process.env.PLAYWRIGHT_BROWSERS_PATH='/opt/pw-browsers';
+const [mode,...args]=process.argv.slice(2),small=['animatic','proof'].includes(mode),W=small?640:1920,H=small?268:804;
+const heroes=[96,288,468,564,720,864,984,1248],dir='previews_v2';
+if(!['proof','sheet','benchmark','animatic','mux'].includes(mode))throw Error('Expected proof [frames…], sheet, benchmark, animatic or mux');
+mkdirSync(dir,{recursive:true});mkdirSync('.cache',{recursive:true});
+function mux(){
+  // Put the end of the AAC overlap window at sample 936000 on the movie clock.
+  // Shift the input and its timestamps equally so transients elsewhere stay in sync.
+  const gate=['adelay=960S:all=1',
+    'afade=t=out:ss=934360:ns=600:curve=hsin:enable=lt(t\\,19.75)',
+    'afade=t=in:ss=961200:ns=240:curve=hsin:enable=gte(t\\,19.75)',
+    'asetpts=PTS-960'].join(',');
+  execFileSync('ffmpeg',['-loglevel','error','-y','-i','.cache/cut.mp4','-i','audio/master.wav','-c:v','copy','-af',gate,'-c:a','aac','-b:a','256k','-movie_timescale','48000','-movflags','+faststart',dir+'/animatic_v2.mp4'],{stdio:'inherit'});
+}
+if(mode==='mux'){mux();process.exit()}
+if(!existsSync('.cache/hull.png'))execFileSync(py,['scripts/fields.py'],{stdio:'inherit'});
+let sink;
 const server=createServer(async(req,res)=>{
- const path=req.url.split('?')[0]
- if(path==='/frame'&&enc){
-  for await(const b of req)if(!enc.stdin.write(b))await once(enc.stdin,'drain')
-  return res.end('ok')
- }
- if(path==='/favicon.ico')return res.end()
- if(path==='/'){res.setHeader('Content-Type','text/html');return res.end('<script type="module" src="/shared/main.js"></script>')}
- const file=resolve(path.replace(/^\/vendor\/three\//,'/'+vendor+'/').slice(1))
- if(!(file.startsWith(process.cwd()+'/')||file.startsWith(modules+'/three/'))||!existsSync(file)){res.statusCode=404;return res.end()}
- res.setHeader('Content-Type',path.endsWith('.js')?'text/javascript':path.endsWith('.png')?'image/png':'text/plain')
- res.end(readFileSync(file))
-}).listen(0,'127.0.0.1')
-await once(server,'listening')
-const browser=await chromium.launch({executablePath:existsSync(chromium.executablePath())?undefined:'/usr/bin/chromium',
- args:['--no-sandbox','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-webgl','--ignore-gpu-blocklist']})
+  if(req.url==='/pixels' && req.method==='POST'){
+    for await(const chunk of req)if(!sink.write(chunk))await once(sink,'drain');
+    res.end();return;
+  }
+  const path=resolve('.'+req.url.split('?')[0]);
+  if(!['src/','.cache/'].some(s=>path.startsWith(resolve(s)+'/'))||!existsSync(path)){res.writeHead(404).end();return}
+  res.setHeader('content-type',path.endsWith('.js')?'text/javascript':path.endsWith('.html')?'text/html':path.endsWith('png')?'image/png':'text/plain');
+  res.end(readFileSync(path));
+});
+server.listen(0,'127.0.0.1');await once(server,'listening');
+const browser=await chromium.launch({executablePath:existsSync(chromium.executablePath())?chromium.executablePath():'/usr/bin/chromium',
+  args:['--no-sandbox','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-webgl','--ignore-gpu-blocklist','--enable-unsafe-swiftshader']});
 try{
- const page=await browser.newPage()
- let failed=false
- page.on('pageerror',e=>{failed=true;console.error(e)})
- page.on('console',m=>{if(m.type()==='error'){console.error(m.text());if(m.text().includes('Shader Error'))failed=true}})
- await page.goto('http://127.0.0.1:'+server.address().port+'/?'+W+'x'+H)
- await page.waitForFunction(()=>!!window.renderFrame)
- async function encode(start,end,out){
-  const temp=out+'.partial.mp4'
-  enc=spawn('ffmpeg',['-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgba','-s',W+'x'+H,'-framerate','24','-i','-','-vf',small?'vflip':'vflip,pad=1920:1080:0:138:black','-an','-c:v','libx264','-pix_fmt','yuv420p','-preset',small?'veryfast':'medium',...(small?['-b:v','830k','-maxrate','940k','-bufsize','1800k']:['-crf','15']),temp],{stdio:['pipe','inherit','inherit']})
-  const done=once(enc,'close'),t=Date.now()
-  for(let f=start;f<end;f+=24){
-   await page.evaluate(async([a,b])=>{
-    let pending
-    for(let j=a;j<b;j++){
-     const el=window.renderFrame(j),gl=el.getContext('webgl2')
-     const pixels=new Uint8Array(el.width*el.height*4)
-     gl.readPixels(0,0,el.width,el.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
-     if(gl.isContextLost())throw Error('WebGL context lost')
-     await pending;pending=fetch('/frame',{method:'POST',body:pixels})
+  const page=await browser.newPage();
+  page.on('pageerror',e=>console.error(e));page.on('console',m=>{if(m.type()==='error')console.error(m.text())});
+  await page.goto('http://127.0.0.1:'+server.address().port+'/src/index.html?'+W);
+  await page.waitForFunction(()=>window.sendFrame!==undefined);
+  const send=f=>page.evaluate(f=>window.sendFrame(f),f);
+  function encode(opts){
+    const enc=spawn('ffmpeg',['-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgba','-s',W+'x'+H,'-framerate','24','-i','pipe:0','-vf','vflip',...opts],{stdio:['pipe','inherit','inherit']});
+    sink=enc.stdin;return once(enc,'close');
+  }
+  if(mode==='animatic'||mode==='benchmark'){
+    const test=mode==='benchmark',n=test?24:1440;
+    if(test)await page.evaluate(()=>{window.renderFrame(540)});
+    const start=performance.now();
+    const done=encode(['-pix_fmt','yuv420p','-c:v','libx264','-threads','2',...(test?['-crf','15','-preset','medium','-f','null','-']:['-preset','veryfast','-crf','16','-maxrate','1630k','-bufsize','2350k','.cache/cut.mp4'])]);
+    for(let i=0;i<n;i++){
+      await send(i+(test?540:0));
+      if(i%48===0)console.log(i,((performance.now()-start)/1000).toFixed(2));
     }
-    await pending
-   },[f,Math.min(f+24,end)])
-   if(failed)throw Error('Renderer failure')
-   console.log(Math.min(f+24,end),((Date.now()-t)/1000).toFixed(2)+'s')
+    const feed=performance.now()-start;sink.end();if((await done)[0])throw Error('encoding failed');
+    const sec=(performance.now()-start)/1000;
+    console.log({feed:feed/1000,sec,perFrame:sec/n,projectedMinutes:sec*24/n});
+    if(!test)mux();
+  }else{
+    for(const f of (args.length?args.map(Number):heroes)){
+      const done=encode(['-frames:v','1','-pix_fmt','rgb24','-update','1','.cache/'+mode+f+'.png']);
+      await send(f);sink.end();if((await done)[0])throw Error('still failed');
+      console.log(f);
+    }
+    if(mode==='sheet')execFileSync(py,['scripts/sheet.py']);
   }
-  enc.stdin.end();if((await done)[0])throw Error('ffmpeg failed')
-  renameSync(temp,out);enc=null
-  return (Date.now()-t)/1000/(end-start)
- }
- if(mode==='contact-sheet'){
-  for(const s of shots){
-   if(args.only&&!args.only.split(',').includes(s.id))continue
-   const data=await page.evaluate(f=>window.renderFrame(f).toDataURL(),s.hero)
-   if(failed)throw Error('Shader failed')
-   writeFileSync('.cache/'+s.id+'.png',Buffer.from(data.split(',')[1],'base64'));console.log(s.id)
-  }
-  execFileSync(py,['scripts/sheet.py',JSON.stringify(shots)])
- }else if(mode==='benchmark'){
-  await page.evaluate(()=>window.renderFrame(1939).toDataURL())
-  console.log('seconds/frame',await encode(1940,1964,'.cache/benchmark.mp4'))
- }else{
-  const dir=small?'.cache/animatic':'master'
-  mkdirSync(dir,{recursive:true})
-  const parts=[]
-  for(const s of shots){
-   console.log('Shot',s.id,new Date().toISOString())
-   const file=dir+'/'+s.id+'.mp4'
-   if(!existsSync(file)||(args.only?args.only.split(',').includes(s.id):small))await encode(s.start,s.end,file)
-   parts.push("file '"+resolve(file)+"'")
-  }
-  writeFileSync('.cache/concat.txt',parts.join('\n'))
-  // AAC uses overlapping windows. A short guard keeps their tails out of the 12-frame vacuum.
-  // The AAC zero run lands 320 samples late on the bundled FFmpeg. Compensate in track PTS.
-  // Preserve the PCM gate unaltered in the lossless master export.
-  const sound=small?['-af','afade=t=out:ss=3765720:ns=600:curve=hsin:enable=lt(t\\,78.75),afade=t=in:ss=3792480:ns=240:curve=hsin:enable=gte(t\\,78.75),apad=pad_len=320,asetpts=PTS-320', '-c:a','aac','-b:a','128k','-movie_timescale','48000']:['-c:a','alac']
-  execFileSync('ffmpeg',['-loglevel','error','-y','-f','concat','-safe','0','-i','.cache/concat.txt','-i','audio/master.wav','-c:v','copy',...sound,'-movflags','+faststart',small?'previews/animatic_preview.mp4':'master/primary_ignition.mp4'])
- }
-}finally{enc?.stdin.end();await browser.close();server.close()}
+}finally{await browser.close();server.close()}
